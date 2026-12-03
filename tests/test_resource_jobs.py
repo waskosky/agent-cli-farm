@@ -222,6 +222,8 @@ class JobTests(unittest.TestCase):
                             "TasksMax",
                             "Nice",
                             "OOMScoreAdjust",
+                            "RuntimeMaxSec",
+                            "TimeoutStopSec",
                         )
                     )
                     for x in args
@@ -230,6 +232,137 @@ class JobTests(unittest.TestCase):
         self.assertIn("MemoryLow=infinity", scopes[0])
         self.assertIn("CPUWeight=25", scopes[1])
         self.assertIn("IOWeight=25", scopes[1])
+
+    def test_runtime_deadline_is_batch_only_bounded_and_requires_scope(self):
+        self.doubles(mode="fail")
+        for options in [
+            ["--role", "agent", "--max-runtime-seconds", "10"],
+            ["--scope", "off", "--max-runtime-seconds", "10"],
+            *[["--max-runtime-seconds", value] for value in ("0", "-1", "86401", "1.5", "nan")],
+        ]:
+            result = self.run_cli(options, ["echo", "payload"])
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertEqual(result.stdout, "")
+        result = self.run_cli(["--max-runtime-seconds", "1200"], ["echo", "payload"])
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertNotIn("falling back", result.stderr)
+
+    def test_runtime_deadline_is_created_on_original_scope_with_literal_argv(self):
+        literal = "$value; `data`"
+        command = jobs.scope_command(
+            "batch",
+            "codexfarm-batch-" + "a" * 32 + ".scope",
+            ["echo", literal],
+            cpu_quota=100,
+            max_runtime_seconds=1200,
+        )
+        self.assertIn("RuntimeMaxSec=1200s", command)
+        self.assertIn("TimeoutStopSec=15s", command)
+        self.assertIn("CPUQuota=100%", command)
+        self.assertEqual(command[command.index("--") + 1 :], ["echo", literal])
+        self.assertEqual(command.count("--scope"), 1)
+
+    def test_runtime_deadline_readback_precedes_marker_and_exec(self):
+        scope = "codexfarm-batch-" + "a" * 32 + ".scope"
+        cgroup = "/user.slice/codexfarm-batch.slice/" + scope
+        identity = {"scope": scope, "cgroup": "0::" + cgroup, "invocation_id": "generation"}
+        properties = {
+            "ActiveState": "active",
+            "InvocationID": "generation",
+            "ControlGroup": cgroup,
+            "RuntimeMaxUSec": "20min",
+            "RuntimeRandomizedExtraUSec": "0",
+            "TimeoutStopUSec": "15s",
+            "KillMode": "control-group",
+            "SendSIGKILL": "yes",
+            "FinalKillSignal": "9",
+        }
+        cases = [
+            ({}, True),
+            ({"RuntimeMaxUSec": None}, False),
+            ({"RuntimeMaxUSec": "infinity"}, False),
+            ({"RuntimeMaxUSec": "19min 59s"}, False),
+            ({"TimeoutStopUSec": "1min 30s"}, False),
+            ({"KillMode": "process"}, False),
+            ({"SendSIGKILL": "no"}, False),
+            ({"FinalKillSignal": "15"}, False),
+            ({"RuntimeRandomizedExtraUSec": "1s"}, False),
+            ({"RuntimeRandomizedExtraUSec": None}, False),
+            ({"InvocationID": "replaced"}, False),
+            ({"ControlGroup": cgroup + "/foreign"}, False),
+        ]
+        for changes, accepted in cases:
+            with self.subTest(changes=changes):
+                record = self.store.create("batch", ["echo", "$literal"], str(self.root))
+                record = self.store.update(
+                    record["job_id"], scope_required=True, max_runtime_seconds=1200
+                )
+                response = "\n".join(
+                    f"{k}={v}" for k, v in (properties | changes).items() if v is not None
+                )
+                with (
+                    patch.object(jobs, "_apply_preferences"),
+                    patch.object(self.store, "register_payload", return_value=record),
+                    patch.object(self.store, "identity", return_value=identity),
+                    patch.object(self.store, "validate", return_value=True),
+                    patch.object(jobs, "kernel_limits_effective", return_value=True),
+                    patch.object(
+                        jobs,
+                        "manager_call",
+                        return_value=subprocess.CompletedProcess([], 0, response, ""),
+                    ),
+                    patch.object(jobs.os, "execvpe") as execute,
+                ):
+                    result = jobs.inner_main(
+                        self.store, record["job_id"], ["echo", "$literal"], scope
+                    )
+                self.assertEqual(self.store.marker_path(record["job_id"]).exists(), accepted)
+                if accepted:
+                    self.assertEqual(result, 127)  # Mocked exec returns instead of replacing us.
+                    execute.assert_called_once_with("echo", ["echo", "$literal"], os.environ)
+                else:
+                    self.assertEqual(result, 122)
+                    execute.assert_not_called()
+
+    def test_runtime_deadline_manager_failure_and_changed_owner_fail_before_exec(self):
+        record = self.store.create("batch", ["true"], str(self.root))
+        record = self.store.update(record["job_id"], scope_required=True, max_runtime_seconds=10)
+        identity = {
+            "scope": "codexfarm-batch-" + "b" * 32 + ".scope",
+            "cgroup": "0::/test",
+            "invocation_id": "original",
+        }
+        with (
+            patch.object(jobs, "_apply_preferences"),
+            patch.object(self.store, "register_payload", return_value=record),
+            patch.object(self.store, "identity", return_value=identity),
+            patch.object(self.store, "validate", return_value=True),
+            patch.object(jobs, "kernel_limits_effective", return_value=True),
+            patch.object(
+                jobs, "manager_call", side_effect=subprocess.TimeoutExpired("systemctl", 2)
+            ),
+            patch.object(jobs.os, "execvpe") as execute,
+        ):
+            self.assertEqual(
+                jobs.inner_main(self.store, record["job_id"], ["true"], identity["scope"]), 122
+            )
+            self.assertFalse(self.store.marker_path(record["job_id"]).exists())
+            execute.assert_not_called()
+        with (
+            patch.object(jobs, "_apply_preferences"),
+            patch.object(self.store, "register_payload", return_value=record),
+            patch.object(self.store, "identity", return_value=identity),
+            patch.object(self.store, "validate", side_effect=[True, False]),
+            patch.object(jobs, "kernel_limits_effective", return_value=True),
+            patch.object(jobs, "scope_runtime_effective", return_value=True),
+            patch.object(jobs.os, "execvpe") as execute,
+        ):
+            self.assertEqual(
+                jobs.inner_main(self.store, record["job_id"], ["true"], identity["scope"]), 122
+            )
+            self.assertFalse(self.store.marker_path(record["job_id"]).exists())
+            execute.assert_not_called()
 
     def test_explicit_limits_are_batch_only_finite_and_fail_closed(self):
         self.doubles(mode="fail")

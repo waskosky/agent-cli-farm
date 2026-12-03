@@ -1019,6 +1019,9 @@ codex-job run --role batch --memory-policy queue --queue-timeout 300 \
 # Explicit batch-only memory enforcement; never falls back without these limits:
 codex-job run --role batch --memory-high 2048 --memory-max 3072 -- make all
 
+# Explicit job-only deadline, including detached descendants in the same scope:
+codex-job run --role batch --max-runtime-seconds 1200 -- python3 qualify_assets.py
+
 # Optional interactive protection, including tmux launches and Looper agents:
 CODEXFARM_RESOURCE_PROTECTION=1 codex-add -d /path/to/project
 ```
@@ -1045,6 +1048,17 @@ An agent's negative OOM adjustment needs a separately opted-in privileged helper
 the unprivileged runner reports that limitation. Runtime slice preferences install
 no unit files and preserve stronger existing parent memory protection. No scope
 sets CPU, swap, task, or time ceilings by default.
+
+`--max-runtime-seconds` selects a batch-only integer deadline from 1 to 86400
+seconds. It starts when the admitted job's original scope is created, not while
+waiting in the queue. Creation sets `RuntimeMaxSec` and a 15-second stop grace;
+the payload verifies the effective deadline, whole-cgroup termination, SIGKILL
+fallback and current scope generation before its durable start marker or exec.
+An unavailable or mismatched deadline fails closed, including under `--scope
+auto`; `--scope off` and agents reject this option. No persistent settings or
+services change. Expiration is a failed job, never an implicit retry. A separately
+consented restart creates its own scope and deadline. Children that leave the
+scope are outside its enforcement; process-name or user-wide cleanup is never used.
 
 Resource settings live in `$XDG_CONFIG_HOME/codexfarm/resource-settings.json`
 (default `~/.config/codexfarm`). `protect_agents`, `queue_background`, and

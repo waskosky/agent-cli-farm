@@ -73,6 +73,23 @@ codex-job run --role batch --scope required \
 
 These flags select this job's policy. CPU and memory ceilings require a real enforcing scope and fail before execution if it is unavailable. A hard memory limit can cause that batch to be OOM-killed. No ceiling, pause, OOM-kill remedy or restart permission is accepted for interactive agents.
 
+For an explicitly bounded asset/browser qualification, add
+`--max-runtime-seconds 1200`. This batch-only option has no default limit and
+changes no global policy. The original scope receives its runtime deadline at
+creation, with a 15-second termination grace. Before starting the payload, the
+runner checks the actual deadline and cleanup policy against its recorded UID,
+PID/start ticks, cgroup and scope generation. Unsupported or mismatched properties
+refuse execution without an unmanaged fallback. The manager owns expiration even
+if an outer command transport exits; do not replay a job until its recorded
+payload and scope are terminal. A timeout wrapper alone does not establish cleanup
+of children that create another process group. Host acceptance of creation-time
+scope properties still requires a separate isolated owned-job check; unit tests
+use manager doubles and do not mutate live services.
+The job runner participates in the guard implementation fingerprint. After an
+approved helper upgrade, refresh the already enrolled guard through the normal
+upgrade path and require compatible readiness before admitting new work; do not
+bypass the old-code refusal or change the operator's safeguard choices.
+
 Concurrency and memory reservations are committed under one private lock before launch. `--max-parallel` groups this recipe by default; `--admission-group` selects a named cohort. Stronger active concurrency choices are retained. Reservations remain until recorded owners/payloads are dead, including orphaned or temporarily unreadable identities. Memory reservations are conservative admission promises, not allocations or hard limits. Unknown counters remain advisory for ordinary memory admission; an explicitly requested reservation waits for valid counters. Unregistered work can still consume RAM after admission.
 
 Thermal enrollment additionally reserves capacity in the guard's bounded 64-job remedy journal before launching, so simultaneous admissions cannot overfill it. It does not impose a host task limit. Missing sensors, missing/incompatible guard heartbeats, insufficient guard capacity and unavailable enforcing scopes hold or refuse enrolled batch work. Queue timeouts report the actual reason. `--memory-policy ignore` does not bypass thermal protection or explicit reservations.

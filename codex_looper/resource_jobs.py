@@ -58,6 +58,8 @@ SCOPE_RE = re.compile(r"codexfarm-(agent|batch)-[a-f0-9]{32}\.scope\Z")
 MAX_JOBS = 512
 MAX_OVERRIDE_SECONDS = 3600
 MAX_PROC_SCAN = 65536
+MAX_RUNTIME_SECONDS = 86400
+RUNTIME_STOP_GRACE_SECONDS = 15
 MANAGER_DEADLINE = ContextVar("codexfarm_manager_deadline", default=None)
 
 
@@ -1036,6 +1038,66 @@ def kernel_limits_effective(
         return False
 
 
+def scope_runtime_effective(identity: dict, seconds: int) -> bool:
+    """Verify the original scope's deadline and whole-cgroup cleanup before exec."""
+    scope = identity.get("scope")
+    if (
+        not isinstance(scope, str)
+        or not SCOPE_RE.fullmatch(scope)
+        or type(seconds) is not int
+        or not 1 <= seconds <= MAX_RUNTIME_SECONDS
+    ):
+        return False
+    try:
+        cgroup = next(
+            line[3:] for line in identity["cgroup"].splitlines() if line.startswith("0::/")
+        )
+        result = manager_call(
+            [
+                "show",
+                scope,
+                "--property=ActiveState,InvocationID,ControlGroup,RuntimeMaxUSec,"
+                "RuntimeRandomizedExtraUSec,TimeoutStopUSec,KillMode,SendSIGKILL,FinalKillSignal",
+            ]
+        )
+        values = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+
+        def duration(value: str) -> int | None:
+            # systemctl formats integer microseconds as e.g. "1h 2min 3s".
+            if value == "0":
+                return 0
+            parts = re.findall(r"(\d+)(us|ms|s|min|h|d|w)", value)
+            if not parts or re.sub(r"\d+(us|ms|s|min|h|d|w)\s*", "", value):
+                return None
+            units = {
+                "us": 1,
+                "ms": 1000,
+                "s": 10**6,
+                "min": 60 * 10**6,
+                "h": 3600 * 10**6,
+                "d": 86400 * 10**6,
+                "w": 604800 * 10**6,
+            }
+            return sum(int(count) * units[unit] for count, unit in parts)
+
+        return (
+            result.returncode == 0
+            and scope in cgroup.split("/")
+            and values.get("ActiveState") == "active"
+            and bool(identity.get("invocation_id"))
+            and values.get("InvocationID") == identity["invocation_id"]
+            and values.get("ControlGroup") == cgroup
+            and duration(values.get("RuntimeMaxUSec", "")) == seconds * 10**6
+            and duration(values.get("RuntimeRandomizedExtraUSec", "")) == 0
+            and duration(values.get("TimeoutStopUSec", "")) == RUNTIME_STOP_GRACE_SECONDS * 10**6
+            and values.get("KillMode") == "control-group"
+            and values.get("SendSIGKILL") == "yes"
+            and values.get("FinalKillSignal") == str(int(signal.SIGKILL))
+        )
+    except (OSError, ValueError, KeyError, TypeError, StopIteration, subprocess.TimeoutExpired):
+        return False
+
+
 def inner_main(store: JobStore, job_id: str, argv: list[str], scope: str | None) -> int:
     try:
         record = store.read(job_id)
@@ -1051,6 +1113,12 @@ def inner_main(store: JobStore, job_id: str, argv: list[str], scope: str | None)
                 require_cpu=record.get("thermal_enrolled", False),
             ):
                 raise ValueError("requested scope or kernel limits are unavailable")
+            seconds = record.get("max_runtime_seconds")
+            if seconds is not None and (
+                not scope_runtime_effective(identity, seconds)
+                or not store.validate(job_id, identity, require_batch=True)
+            ):
+                raise ValueError("requested scope runtime deadline is unavailable")
         # The durable marker is the sole authority for fallback. Never exec if
         # writing it fails, even when the record update already succeeded.
         write_private_json(store.marker_path(job_id), {"started": True, "pid": os.getpid()})
@@ -1146,6 +1214,7 @@ def scope_command(
     memory_high: float | None = None,
     memory_max: float | None = None,
     cpu_quota: float | None = None,
+    max_runtime_seconds: int | None = None,
 ) -> list[str]:
     props = (
         ["MemoryLow=infinity", "CPUWeight=200", "IOWeight=200"]
@@ -1160,6 +1229,15 @@ def scope_command(
         if role != "batch":
             raise ValueError("agents never accept CPU ceilings")
         props.append(f"CPUQuota={cpu_quota:g}%")
+    if max_runtime_seconds is not None:
+        if role != "batch":
+            raise ValueError("agents never accept runtime ceilings")
+        props.extend(
+            [
+                f"RuntimeMaxSec={max_runtime_seconds}s",
+                f"TimeoutStopSec={RUNTIME_STOP_GRACE_SECONDS}s",
+            ]
+        )
     result = [
         "systemd-run",
         "--user",
@@ -1196,6 +1274,7 @@ def _launch(
             memory_high=args.memory_high,
             memory_max=args.memory_max,
             cpu_quota=args.cpu_quota,
+            max_runtime_seconds=args.max_runtime_seconds,
         )
         if scoped
         else inner
@@ -1325,6 +1404,11 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--memory-max", type=float, help="opt-in batch MiB hard ceiling; requires scope enforcement"
     )
+    run.add_argument(
+        "--max-runtime-seconds",
+        type=int,
+        help="explicit batch-only runtime deadline (1..86400 seconds); requires verified scope",
+    )
     run.add_argument("argv", nargs=argparse.REMAINDER)
     return result
 
@@ -1354,8 +1438,9 @@ def main(argv: list[str] | None = None) -> int:
             or args.reserve_disk_gib
             or args.storage_path
             or args.stop_on_disk_pressure
+            or args.max_runtime_seconds is not None
         ):
-            raise ValueError("agents never accept restart consent or explicit memory ceilings")
+            raise ValueError("agents never accept restart consent or explicit resource ceilings")
         for value in (args.memory_high, args.memory_max):
             if value is not None and (not finite_number(value) or not 0 < value <= 1_000_000_000):
                 raise ValueError("memory limits must be positive finite MiB")
@@ -1371,11 +1456,16 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("cpu-quota must be finite percent within 0..10000")
         if not finite_number(args.reserve_disk_gib) or not 0 <= args.reserve_disk_gib <= 1048576:
             raise ValueError("reserve-disk-gib must be finite within 0..1048576")
+        if args.max_runtime_seconds is not None and not (
+            1 <= args.max_runtime_seconds <= MAX_RUNTIME_SECONDS
+        ):
+            raise ValueError("max-runtime-seconds must be an integer within 1..86400")
         limits = (
             args.stop_on_disk_pressure
             or args.memory_high is not None
             or args.memory_max is not None
             or args.cpu_quota is not None
+            or args.max_runtime_seconds is not None
         )
         if limits and args.scope == "off":
             raise ValueError("explicit limits require an enforcing scope")
@@ -1413,6 +1503,7 @@ def main(argv: list[str] | None = None) -> int:
                     cpu_quota=args.cpu_quota,
                     memory_high=args.memory_high,
                     memory_max=args.memory_max,
+                    max_runtime_seconds=args.max_runtime_seconds,
                 )
         except (OSError, ValueError):
             if args.role != "agent" or args.scope == "required":
