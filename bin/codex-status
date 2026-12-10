@@ -162,7 +162,7 @@ case "$ACTION" in
             tmux list-windows -t "$SESSION" -F "#{window_id}	#{window_index}	#{window_name}	#{@codex_state}	#{@codex_stop_reason}" |
               while IFS=$'\t' read -r window_id index name state stop_reason; do
                 state="${state:-UNKNOWN}"
-                pane_line="$(tmux list-panes -t "$window_id" -F "#{pane_id}	#{pane_current_path}	#{pane_current_command}	#{pane_start_command}" 2>/dev/null | head -n 1 || true)"
+                pane_line="$(tmux list-panes -t "$window_id" -F "#{pane_id}	#{pane_current_path}	#{pane_current_command}	#{?#{==:#{@codexfarm_shell_pid},#{pane_pid}},,#{pane_start_command}}" 2>/dev/null | head -n 1 || true)"
                 IFS=$'\t' read -r pane_id path pane_command start_command <<< "$pane_line"
                 path="${path:-unknown}"
                 command="${start_command:-${pane_command:-unknown}}"

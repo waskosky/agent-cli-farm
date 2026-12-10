@@ -90,7 +90,8 @@ case "$ACTION" in
     if tmux has-session -t "$BOARD_SESSION" 2>/dev/null; then
       echo "Board session already exists"
     else
-      tmux new-session -d -s "$BOARD_SESSION"
+      tmux new-session -d -s "$BOARD_SESSION" \
+        \; set-option -w -t "=$BOARD_SESSION:" remain-on-exit off
       echo "Created board session"
     fi
     ;;
@@ -103,7 +104,8 @@ case "$ACTION" in
 
     if ! tmux has-session -t "$BOARD_SESSION" 2>/dev/null; then
       echo "Board session doesn't exist. Creating it..."
-      tmux new-session -d -s "$BOARD_SESSION"
+      tmux new-session -d -s "$BOARD_SESSION" \
+        \; set-option -w -t "=$BOARD_SESSION:" remain-on-exit off
     fi
 
     while IFS=$'\t' read -r idx name; do

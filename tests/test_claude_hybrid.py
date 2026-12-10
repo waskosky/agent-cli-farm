@@ -333,7 +333,7 @@ class ClaudeHybridTests(unittest.TestCase):
                 "B_ENV=two",
                 "-c",
                 "/tmp/project",
-                "claude --model opus",
+                'tmux set-option -p -t "$TMUX_PANE" remain-on-exit off && exec claude --model opus',
             ],
         )
 
@@ -351,7 +351,7 @@ class ClaudeHybridTests(unittest.TestCase):
         self.assertIn("-e", command)
         self.assertIn("CODEX_HOME=/tmp/codex-home", command)
         self.assertNotIn("OPENAI_API_KEY=secret-token", command)
-        self.assertEqual(command[-1], "codex --no-alt-screen")
+        self.assertTrue(command[-1].endswith(" && exec codex --no-alt-screen"))
 
     def test_build_claude_hybrid_command_allows_custom_interactive_command(self) -> None:
         default_agent = AgentConfig(

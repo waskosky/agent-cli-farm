@@ -125,6 +125,7 @@ esac
         env = {
             **self.env,
             "CODEXFARM_RESOURCE_PROTECTION": "1",
+            "CODEX_REMAIN_ON_EXIT": "0",
             "CODEX_CMD": str(provider),
             "TMUX_CAPTURE_WINDOW": str(capture),
             "ARGV_FILE": str(argv_file),
@@ -627,7 +628,7 @@ while [ ! -e "{release}" ]; do sleep 0.02; done
         self.assertEqual(len({path.name for path in log_files}), 2)
         self.assertTrue(all(path.stat().st_mode & 0o777 == 0o600 for path in log_files))
 
-    def test_codex_add_keeps_window_after_command_exit_by_default(self):
+    def test_codex_add_returns_to_shell_after_command_exit_by_default(self):
         target_dir = self.tmpdir / "proj-remain"
         target_dir.mkdir(parents=True, exist_ok=True)
 
@@ -638,16 +639,9 @@ while [ ! -e "{release}" ]; do sleep 0.02; done
         )
 
         commands = self.read_tmux_commands()
-        remain_commands = [
-            cmd
-            for cmd in commands
-            if cmd and cmd[0] == "set-window-option" and "remain-on-exit" in cmd
-        ]
-        self.assertEqual(
-            remain_commands,
-            [["set-window-option", "-t", "codexfarm:1", "remain-on-exit", "on"]],
-            f"Expected remain-on-exit to be enabled for new windows: {commands}",
-        )
+        launch = next(cmd for cmd in commands if cmd[0] == "new-window")
+        self.assertIn(f"CODEXFARM_PANE_RUNNER={REPO_ROOT}/bin/codex-pane-shell", launch)
+        self.assertIn('exec "$CODEXFARM_PANE_RUNNER" codex', " ".join(launch))
 
     def test_codex_add_can_disable_remain_on_exit(self):
         target_dir = self.tmpdir / "proj-close-on-exit"
@@ -662,11 +656,9 @@ while [ ! -e "{release}" ]; do sleep 0.02; done
         )
 
         commands = self.read_tmux_commands()
-        joined_commands = [" ".join(cmd) for cmd in commands]
-        self.assertFalse(
-            any("remain-on-exit" in command for command in joined_commands),
-            f"remain-on-exit should be disabled: {commands}",
-        )
+        launch = " ".join(next(cmd for cmd in commands if cmd[0] == "new-window"))
+        self.assertIn("remain-on-exit off", launch)
+        self.assertNotIn('exec "$CODEXFARM_PANE_RUNNER"', launch)
 
     def test_codex_add_survives_log_pipe_race_after_fast_exit(self):
         target_dir = self.tmpdir / "proj-fast-exit"
@@ -4329,7 +4321,24 @@ case "$1" in""",
         )
 
         commands = self.read_tmux_commands()
-        self.assertIn(["new-session", "-d", "-s", "work", "-n", "home"], commands)
+        self.assertIn(
+            [
+                "new-session",
+                "-d",
+                "-s",
+                "work",
+                "-n",
+                "home",
+                ";",
+                "set-option",
+                "-w",
+                "-t",
+                "=work:home",
+                "remain-on-exit",
+                "off",
+            ],
+            commands,
+        )
 
     def test_restore_all_registered_forwards_explicit_manifest_repair(self):
         with self.manifest.open("a") as handle:
@@ -4476,7 +4485,22 @@ esac
         )
 
         commands = self.read_tmux_commands()
-        self.assertIn(["new-session", "-d", "-s", "work-board"], commands)
+        self.assertIn(
+            [
+                "new-session",
+                "-d",
+                "-s",
+                "work-board",
+                ";",
+                "set-option",
+                "-w",
+                "-t",
+                "=work-board:",
+                "remain-on-exit",
+                "off",
+            ],
+            commands,
+        )
 
     def test_codex_board_named_farm_link_uses_named_main_and_board_sessions(self):
         env = self.env.copy()

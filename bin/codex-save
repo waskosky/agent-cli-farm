@@ -384,6 +384,11 @@ tool_from_command() {
 tool_from_process_argv() {
   local token base
   local tokens=()
+  # Launchers carry the provider argv but do not own its conversation. Keep
+  # walking to the actual child (including providers implemented in Node).
+  case "${1#* }" in
+    "$SCRIPT_DIR/codex-pane-shell "*|"$SCRIPT_DIR/codex-job run --role agent -- "*) return 1 ;;
+  esac
   read -r -a tokens <<< "$1"
   for token in ${tokens[@]+"${tokens[@]}"}; do
     token="${token#\"}"
@@ -493,9 +498,15 @@ session_id_for_pane() {
 }
 
 provider_for_pane() {
-  local pane_target="$1" pane_pid="$2" start_command="$3" current_command="$4"
-  local tool
-  tool="$(pane_option "$pane_target" @codexfarm_provider)"
+  local pane_target="$1" pane_pid="$2" start_command="$3" current_command="$4" shell_pid="$5"
+  local tool=""
+  # A returned shell can launch another provider. Only its current processes
+  # identify a live conversation; the original command and hook are historical.
+  if [ -n "$pane_pid" ] && [ "$shell_pid" = "$pane_pid" ]; then
+    start_command=""
+  else
+    tool="$(pane_option "$pane_target" @codexfarm_provider)"
+  fi
   case "$tool" in
     codex|claude|gemini) ;;
     *) tool="" ;;
@@ -512,7 +523,7 @@ inspect_pane() {
   current_command=$(tmux display-message -p -t "$pane" '#{pane_current_command}') || return 1
   pid=$(tmux display-message -p -t "$pane" '#{pane_pid}') || return 1
   dead=$(tmux display-message -p -t "$pane" '#{pane_dead}') || return 1
-  tool="$(provider_for_pane "$pane" "$pid" "$start_command" "$current_command")"
+  tool="$(provider_for_pane "$pane" "$pid" "$start_command" "$current_command" "$(pane_option "$pane" @codexfarm_shell_pid)")"
   [ -n "$tool" ] || return 1
   provider_pid="$(provider_pid_from_process_tree "$tool" "$pid" || true)"
   local identity_status=0
@@ -530,7 +541,7 @@ inspect_provider() {
   start_command=$(tmux display-message -p -t "$pane" '#{pane_start_command}') || return 1
   current_command=$(tmux display-message -p -t "$pane" '#{pane_current_command}') || return 1
   pid=$(tmux display-message -p -t "$pane" '#{pane_pid}') || return 1
-  tool="$(provider_for_pane "$pane" "$pid" "$start_command" "$current_command")"
+  tool="$(provider_for_pane "$pane" "$pid" "$start_command" "$current_command" "$(pane_option "$pane" @codexfarm_shell_pid)")"
   [ -n "$tool" ] || return 1
   printf '%s\n' "$tool"
 }
@@ -752,8 +763,10 @@ while IFS=$'\n' read -r idx; do
     pane_pid=$(tmux display-message -p -t "$pane_target" '#{pane_pid}')
     pane_dead=$(tmux display-message -p -t "$pane_target" '#{pane_dead}' 2>/dev/null || true)
     args=
-    tool="$(provider_for_pane "$pane_target" "$pane_pid" "$cmd" "$current_cmd")"
+    shell_pid="$(pane_option "$pane_target" @codexfarm_shell_pid)"
+    tool="$(provider_for_pane "$pane_target" "$pane_pid" "$cmd" "$current_cmd" "$shell_pid")"
     provider_pid=""
+    session_id=""
     identity_status=0
     if [ -n "$tool" ]; then
       provider_pid="$(provider_pid_from_process_tree "$tool" "$pane_pid" || true)"
@@ -761,6 +774,22 @@ while IFS=$'\n' read -r idx; do
         session_id_for_pane \
           "$tool" "$pane_target" "$pane_pid" "$provider_pid" "$pane_dead"
       )" || identity_status=$?
+    elif [ -n "$pane_pid" ] && [ "$shell_pid" = "$pane_pid" ]; then
+      cmd=/bin/bash
+      # An idle shell owns no writer. Save its last recorded conversation
+      # separately from live inspection, just as we did for a finished pane.
+      previous_tool="$(pane_option "$pane_target" @codexfarm_provider)"
+      previous_id="$(pane_option "$pane_target" @codexfarm_session_id)"
+      case "$previous_tool" in
+        codex|claude|gemini)
+          if valid_session_id "$previous_id"; then
+            tool="$previous_tool"
+            session_id="$(resumable_session_id "$tool" "$previous_id")"
+            launch_dir=$(tmux display-message -p -t "$pane_target" '#{pane_start_path}')
+            dir="${launch_dir:-$dir}"
+          fi
+          ;;
+      esac
     fi
     if [ "$tool" = codex ] && [ -z "$session_id" ] \
       && { [ "$identity_status" -eq 1 ] || [ "$identity_status" -eq 4 ]; } \

@@ -16,6 +16,13 @@ def load_annotator_module():
 
 
 class AnnotatorStatusTests(unittest.TestCase):
+    def test_new_provider_in_returned_shell_uses_its_own_status(self):
+        pane = self.mod.PaneInfo("%1", "claude", False, "codex-looper", "123", "123")
+        self.mod.capture_pane_output = lambda *_args, **_kwargs: "❯ "
+        self.assertEqual(
+            self.mod.classify_pane(pane, self.mod.re.compile("node"), verbose=False), "READY"
+        )
+
     def setUp(self):
         self.mod = load_annotator_module()
 

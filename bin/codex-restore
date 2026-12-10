@@ -510,7 +510,8 @@ record_restore_outcome() {
 
 # Ensure session exists
 check_memory || exit 3
-tmux has-session -t "=$SESSION" 2>/dev/null || tmux new-session -d -s "$SESSION" -n home
+tmux has-session -t "=$SESSION" 2>/dev/null || tmux new-session -d -s "$SESSION" -n home \
+  \; set-option -w -t "=$SESSION:home" remain-on-exit off
 
 existing_identities=()
 existing_identity_windows=()

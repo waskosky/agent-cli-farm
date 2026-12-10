@@ -399,6 +399,8 @@ home shells and secondary non-provider panes are omitted; other first-pane
 shell/custom commands retain their existing behavior. Repeated views of the same
 conversation are saved once. Split layouts and scrollback are not reconstructed.
 Missing saved directories fall back to `$HOME` with a warning.
+When a provider exits to Bash, a save can still include its last recorded exact
+conversation. Live writer checks follow the processes currently in the pane.
 
 For a dedicated history picker, launch local Codex with `--no-daemon` and mark
 its pane explicitly, for example from another terminal:
@@ -436,14 +438,12 @@ in that same process. To return to the original, use
 `/resume` in the owning TUI, or exit that Codex process before resuming the
 original elsewhere. The farm will not terminate another live Codex process.
 
-`codex-resume` also checks the selected farm (or board) for dead managed Codex
-panes whose exact resume failed with a SQLite initialization lock. It retries
-each matching pane once with the currently installed Codex executable and the
-same conversation, after checking writer ownership. Live panes, ordinary exits,
-unrelated errors, and custom launch commands are left alone. Repeated lock
-failures remain visible for diagnosis; recovery never deletes databases or
-changes `CODEX_HOME`/`sqlite_home`. A recovered conversation may ask whether to
-resume a paused goal; that choice remains yours.
+`codex-resume` checks the selected farm or board for an exact Codex resume that
+failed on a SQLite initialization lock. After checking writer ownership it
+retries the recorded conversation once. In a window that returned to Bash, the
+retry opens in a separate pane and your shell keeps its terminal. Older
+installations' retained, exited panes can be retried in place. A recovered
+conversation may ask whether to resume a paused goal.
 Retries preserve individual-server mode when the original launch used
 `--no-daemon`.
 
@@ -1169,7 +1169,7 @@ Common:
 - **`CODEX_STATE_BASENAME`** - state/log directory base name (default: `codexfarm`)
 - **`CODEX_TIPS_PROMPT`** - show tmux tips prompt: `0` to disable, `1` to force (default respects a persisted opt-out)
 - **`CODEX_LOCK_TITLES`** - set to `1` to keep Codex windows named after their directory (default `0` lets Codex's native title updates show)
-- **`CODEX_REMAIN_ON_EXIT`** - keep tmux windows visible after the pane command exits (default `1`; set to `0` to close windows on exit)
+- **`CODEX_REMAIN_ON_EXIT`** defaults to `1`. When the provider or looper exits, the main pane shows its exit status and opens interactive Bash in the launch directory. Type `exit` or press Ctrl-D at that prompt to close the pane. Set this option to `0` to close the pane as soon as the launched command exits. A window launched directly as a shell closes when you exit that shell.
 - **`CODEX_WATCH_MODE`** - `auto` (default), `tail`, or `multitail` to control codex-watch display
 - **`CODEX_STATUS_ACTIVITY_LINES`** - recent pane lines shown by `codex-status activity` (default `8`)
 - **`CODEX_LOOPER_STATE_ROOT`** - run-state directory for `codex-status loopers` (default: `.agent-looper/runs` in the current directory)
