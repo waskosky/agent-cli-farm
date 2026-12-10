@@ -22,7 +22,8 @@ VALID_CONTROL_ACTIONS = frozenset({"stop_after_prompt", "stop_after_loop", "inte
 OPERATOR_NOTE_DELIVERIES = frozenset({"record", "btw", "prompt"})
 TMUX_PANE_FIELDS = (
     "#{session_name}\t#{window_name}\t#{pane_id}\t#{pane_current_command}\t"
-    "#{pane_start_command}\t#{pane_pid}\t#{pane_current_path}\t#{pane_active}"
+    "#{?#{==:#{@codexfarm_shell_pid},#{pane_pid}},,#{pane_start_command}}\t"
+    "#{pane_pid}\t#{pane_current_path}\t#{pane_active}"
 )
 INTERACTIVE_AGENT_COMMANDS = frozenset({"claude", "codex", "gemini"})
 

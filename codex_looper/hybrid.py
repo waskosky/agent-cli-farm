@@ -16,6 +16,7 @@ from .agents import agent_extra_args
 from .models import AgentConfig, ConfigError, ProcessResult
 from .pane_status import classify_claude_output, classify_codex_output, strip_ansi
 from .retry import parse_output_line, safety_policy_code
+from .tmux import closing_pane_command
 
 UUID_PATTERN = re.compile(
     r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"
@@ -635,7 +636,7 @@ def tmux_split_window_command(
     ]
     for key, value in sorted(pane_env.items()):
         command.extend(["-e", f"{key}={value}"])
-    command.extend(["-c", str(cwd), shlex.join(pane_command)])
+    command.extend(["-c", str(cwd), closing_pane_command(shlex.join(pane_command))])
     return command
 
 
@@ -739,9 +740,6 @@ class ClaudeHybridController:
             detail = (result.stderr or result.stdout or "unknown tmux split-window failure").strip()
             raise ConfigError(f"failed to start Claude hybrid pane: {detail}")
         self.pane_id = result.stdout.strip().splitlines()[-1]
-        self.run_tmux(
-            ["tmux", "set-window-option", "-q", "-t", self.pane_id, "remain-on-exit", "on"]
-        )
         self.wait_until_ready(timeout_seconds=min(self.ready_timeout_seconds, timeout_seconds))
 
     def capture_output(self) -> str:
@@ -1008,9 +1006,6 @@ class CodexHybridController:
             detail = (result.stderr or result.stdout or "unknown tmux split-window failure").strip()
             raise ConfigError(f"failed to start Codex hybrid pane: {detail}")
         self.pane_id = result.stdout.strip().splitlines()[-1]
-        self.run_tmux(
-            ["tmux", "set-window-option", "-q", "-t", self.pane_id, "remain-on-exit", "on"]
-        )
         self.wait_until_ready(timeout_seconds=min(self.ready_timeout_seconds, timeout_seconds))
 
     def capture_output(self) -> str:

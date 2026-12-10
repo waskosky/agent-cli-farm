@@ -122,6 +122,7 @@ class PaneInfo:
     dead: bool
     start_command: str = ""
     process_pid: str = ""
+    shell_pid: str = ""
 
 
 def log(msg: str, *, verbose: bool) -> None:
@@ -218,7 +219,7 @@ def window_pane_states(wid: str, *, verbose: bool) -> list[PaneInfo] | None:
             "-F",
             (
                 "#{pane_id}\t#{pane_current_command}\t#{pane_dead}\t"
-                "#{pane_start_command}\t#{pane_pid}"
+                "#{pane_start_command}\t#{pane_pid}\t#{@codexfarm_shell_pid}"
             ),
         ],
         verbose=verbose,
@@ -229,7 +230,8 @@ def window_pane_states(wid: str, *, verbose: bool) -> list[PaneInfo] | None:
     for line in output.splitlines():
         if line.count("\t") < 2:
             continue
-        parts = line.split("\t", 4)
+        parts = line.split("\t", 5)
+        shell_pid = parts.pop() if len(parts) == 6 else ""
         if len(parts) == 3:
             pid, cmd, dead = parts
             start_command = cmd
@@ -246,6 +248,7 @@ def window_pane_states(wid: str, *, verbose: bool) -> list[PaneInfo] | None:
                 dead=dead.strip() in {"1", "true", "True"},
                 start_command=start_command.strip(),
                 process_pid=process_pid.strip(),
+                shell_pid=shell_pid.strip(),
             )
         )
     return panes
@@ -320,7 +323,10 @@ def classify_pane(
 ) -> str | None:
     if pane.dead:
         return None
-    command_context = f"{pane.current_command} {pane.start_command}".strip()
+    start_command = pane.start_command
+    if pane.shell_pid and pane.shell_pid == pane.process_pid:
+        start_command = ""
+    command_context = f"{pane.current_command} {start_command}".strip()
     if is_looper_command(command_context):
         return "RUN"
     provider_context = command_context

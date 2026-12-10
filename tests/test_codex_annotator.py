@@ -76,6 +76,12 @@ class AnnotatorWindowTests(unittest.TestCase):
         self.assertIsNotNone(panes)
         self.assertEqual(panes[0].process_pid, "123")
 
+    def test_returned_shell_is_ready_despite_old_looper_command(self):
+        annotator = load_annotator_module()
+        annotator.run_tmux = lambda cmd, *, verbose=False: "%1\tbash\t0\tcodex-looper\t123\t123\n"
+        pane = annotator.window_pane_states("@1", verbose=False)[0]
+        self.assertEqual(annotator.classify_pane(pane, re.compile("node"), verbose=False), "READY")
+
     def test_annotates_windows_and_leaves_sessions(self):
         annotator = load_annotator_module()
         stub = RunTmuxStub()

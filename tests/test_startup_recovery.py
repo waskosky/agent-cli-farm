@@ -30,6 +30,7 @@ class StartupRecoveryTests(unittest.TestCase):
         self.fields = {
             "#{pane_dead}:#{pane_dead_status}": "1:1",
             "#{pane_dead_signal}": "",
+            "#{@codexfarm_startup_retry}": "",
             "#{@codexfarm_provider}": "codex",
             "#{@codexfarm_name}": "project",
             "#{@codexfarm_session_id}": SESSION_ID,
@@ -53,14 +54,18 @@ class StartupRecoveryTests(unittest.TestCase):
             return ""
         self.fail(args)
 
-    def run_recovery(self, writer_status=0):
+    def run_recovery(self, writer_status=0, protect=False):
+        def run(args, **kwargs):
+            status = int(not protect) if args[-1] == "_agent-enabled" else writer_status
+            return subprocess.CompletedProcess(args, status)
+
         with (
             patch.object(recovery, "tmux", side_effect=self.tmux),
             patch.object(recovery.shutil, "which", return_value="/current/bin/codex"),
             patch.object(
                 recovery.subprocess,
                 "run",
-                return_value=subprocess.CompletedProcess([], writer_status),
+                side_effect=run,
             ),
         ):
             return recovery.recover("codexfarm")
@@ -77,13 +82,32 @@ class StartupRecoveryTests(unittest.TestCase):
                     "respawn-pane",
                     "-t",
                     "%5",
-                    recovery.PREFIX
-                    + f"/current/bin/codex -c check_for_update_on_startup=false resume {SESSION_ID}",
+                    str(recovery.PANE_SHELL),
+                    "/current/bin/codex",
+                    "-c",
+                    "check_for_update_on_startup=false",
+                    "resume",
+                    SESSION_ID,
                 )
             ],
         )
         self.assertNotIn("-k", self.respawns()[0])
         self.assertIn(("list-panes", "-s", "-t", "=codexfarm", "-F", "#{pane_id}"), self.calls)
+
+    def test_retry_honors_agent_protection_before_entering_shell(self):
+        self.assertEqual(self.run_recovery(protect=True), 0)
+        self.assertEqual(
+            self.respawns()[0][3:10],
+            (
+                str(recovery.PANE_SHELL),
+                str(recovery.JOB_RUNNER),
+                "run",
+                "--role",
+                "agent",
+                "--",
+                "/current/bin/codex",
+            ),
+        )
 
     def test_live_panes_and_normal_exits_are_never_restarted(self):
         for state in ("0:", "1:0", "1:130"):
@@ -91,6 +115,29 @@ class StartupRecoveryTests(unittest.TestCase):
                 self.fields["#{pane_dead}:#{pane_dead_status}"] = state
                 self.run_recovery()
                 self.assertEqual(self.respawns(), [])
+
+    def test_returned_shell_retry_requires_its_original_identity_and_an_idle_shell(self):
+        self.fields.update(
+            {
+                "#{pane_dead}:#{pane_dead_status}": "0:",
+                "#{@codexfarm_startup_retry}": SESSION_ID,
+                "#{@codexfarm_shell_pid}": "100",
+                "#{pane_pid}": "100",
+                "#{pane_current_command}": "bash",
+                "#{@codexfarm_session_pid}": "",
+            }
+        )
+        for key, value in (
+            ("#{pane_pid}", "101"),
+            ("#{pane_current_command}", "vim"),
+            ("#{@codexfarm_session_pid}", "105"),
+            ("#{@codexfarm_startup_retry}", f"{SESSION_ID} extra"),
+        ):
+            with self.subTest(key=key), patch.dict(self.fields, {key: value}):
+                self.assertEqual(self.run_recovery(), 0)
+                self.assertFalse(
+                    any(call[0] in {"respawn-pane", "if-shell"} for call in self.calls)
+                )
 
     def test_exact_retry_preserves_individual_server_mode(self):
         for arguments in (
@@ -103,9 +150,9 @@ class StartupRecoveryTests(unittest.TestCase):
                 self.fields["#{pane_start_command}"] = recovery.PREFIX + "codex " + arguments
                 self.assertEqual(self.run_recovery(), 0)
                 self.assertEqual(len(self.respawns()), 1)
-                launch = shlex.split(self.respawns()[0][-1][len(recovery.PREFIX) :])
+                launch = self.respawns()[0]
                 self.assertEqual(launch.count("--no-daemon"), 1)
-                self.assertEqual(launch[-2:], ["resume", SESSION_ID])
+                self.assertEqual(launch[-2:], ("resume", SESSION_ID))
 
     def test_daemon_flag_does_not_allow_extra_commands_or_resume_prompts(self):
         for command in (

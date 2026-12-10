@@ -54,6 +54,11 @@ def control_pane_command(*, run_dir: Path, pointer_path: Path, supervisor_pid: i
     )
 
 
+def closing_pane_command(command: str) -> str:
+    # Apply only to this helper pane, before even a fast startup failure.
+    return 'tmux set-option -p -t "$TMUX_PANE" remain-on-exit off && exec ' + command
+
+
 def _atomic_write_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{secrets.token_hex(6)}.tmp")
@@ -107,7 +112,6 @@ def start_tmux_log_pane(run_dir: Path, options: RunOptions) -> bool:
 
     pointer_path = current_log_pointer_path(run_dir)
     _atomic_write_text(pointer_path, "")
-    set_tmux_window_option("remain-on-exit", "on")
     result = subprocess.run(
         [
             tmux,
@@ -116,10 +120,12 @@ def start_tmux_log_pane(run_dir: Path, options: RunOptions) -> bool:
             "-v",
             "-l",
             "35%",
-            control_pane_command(
-                run_dir=run_dir,
-                pointer_path=pointer_path,
-                supervisor_pid=os.getpid(),
+            closing_pane_command(
+                control_pane_command(
+                    run_dir=run_dir,
+                    pointer_path=pointer_path,
+                    supervisor_pid=os.getpid(),
+                )
             ),
         ],
         check=False,

@@ -16,6 +16,8 @@ usage() {
 Usage: $script_name [options] [farm|dir] [dir] [-- tool-arg ...]
 
 Start a provider CLI in a tmux farm window.
+Quitting returns to Bash in the project directory. Exit Bash to close the pane.
+Set CODEX_REMAIN_ON_EXIT=0 to close it immediately when the provider exits.
 
 Options:
   -d, --detach              Start without attaching
@@ -934,7 +936,8 @@ mv "$log_seed" "$LOGFILE"
 chmod 600 "$LOGFILE" 2>/dev/null || true
 
 # Create session if it doesn't exist
-tmux has-session -t "$SESSION" 2>/dev/null || tmux new-session -d -s "$SESSION" -n home
+tmux has-session -t "$SESSION" 2>/dev/null || tmux new-session -d -s "$SESSION" -n home \
+  \; set-option -w -t "=$SESSION:home" remain-on-exit off
 
 # Deep history must be configured before the managed window is created so its
 # global hooks cannot race the farm for tmux's single pane output pipe.
@@ -967,19 +970,31 @@ if [ -x "$JOB_RUNNER" ] && "$JOB_RUNNER" _agent-enabled; then
   printf -v quoted_job_runner '%q' "$JOB_RUNNER"
   CMDLINE="$quoted_job_runner run --role agent -- $CMDLINE"
 fi
-WINDOW_CMDLINE="$CMDLINE"
-if remain_on_exit_enabled; then
-  WINDOW_CMDLINE="tmux set-window-option -q remain-on-exit on >/dev/null 2>&1 || true; exec $CMDLINE"
+# Set the window option before a fast command can exit, including when the
+# user's global tmux default retains exited panes. A shell is already its own
+# prompt, so exiting an explicitly launched shell should close the pane.
+shell_prompt=0
+case "${CMD##*/}" in
+  sh|bash|dash|ksh|zsh|fish|csh|tcsh)
+    case "$LAUNCH_ARGS" in ''|-i|-l|-il|-li|--login) shell_prompt=1 ;; esac
+    ;;
+esac
+WINDOW_CMDLINE='tmux set-window-option -t "$TMUX_PANE" remain-on-exit off && '"$CMDLINE"
+if [ "$shell_prompt" -eq 0 ] && remain_on_exit_enabled; then
+  WINDOW_CMDLINE='exec "$CODEXFARM_PANE_RUNNER" '"$CMDLINE"
 fi
+PANE_RUNNER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/codex-pane-shell"
 
 if [ "$SELECTED_HISTORY_BACKEND" = "deep-history" ]; then
   WIN=$(tmux new-window -t "$SESSION" -P -F "#{window_index}" -n "$NAME" -c "$DIR" \
     -e "CODEXFARM_MANAGED=1" -e "CODEXFARM_PROVIDER=$HOOK_PROVIDER" \
+    -e "CODEXFARM_PANE_RUNNER=$PANE_RUNNER" \
     -e "CODEXFARM_WINDOW_NAME=$NAME" \
     -e "TMUX_DEEP_HISTORY_PYTHON=$DEEP_HISTORY_PYTHON_BIN" "$WINDOW_CMDLINE")
 else
   WIN=$(tmux new-window -t "$SESSION" -P -F "#{window_index}" -n "$NAME" -c "$DIR" \
     -e "CODEXFARM_MANAGED=1" -e "CODEXFARM_PROVIDER=$HOOK_PROVIDER" \
+    -e "CODEXFARM_PANE_RUNNER=$PANE_RUNNER" \
     -e "CODEXFARM_WINDOW_NAME=$NAME" "$WINDOW_CMDLINE")
 fi
 
@@ -1005,10 +1020,6 @@ if [ -z "$PANE_PROVIDER" ]; then
 fi
 if [ "$identity_failed" -eq 1 ]; then
   echo "warning: unable to set stable pane identity for $SESSION:$WIN" >&2
-fi
-
-if remain_on_exit_enabled; then
-  tmux set-window-option -t "$SESSION:$WIN" remain-on-exit on >/dev/null 2>&1 || true
 fi
 
 # Keep tmux from overwriting the chosen window title unless explicitly requested

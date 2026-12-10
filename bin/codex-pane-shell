@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Run the original, already-tokenized argv on the pane's terminal. The job
+# runner, when enabled, wraps only that argv and finishes before Bash starts.
+set -u
+
+if [ "$#" -eq 0 ] || [[ ! ${TMUX_PANE:-} =~ ^%[0-9]+$ ]]; then
+  echo "Usage in a tmux pane: codex-pane-shell command [argument ...]" >&2
+  exit 2
+fi
+tmux set-option -w -t "$TMUX_PANE" remain-on-exit off \; \
+  set-option -p -t "$TMUX_PANE" remain-on-exit off \; \
+  set-option -pqu -t "$TMUX_PANE" @codexfarm_shell_pid \; \
+  set-option -pqu -t "$TMUX_PANE" @codexfarm_startup_retry || exit 1
+tty_settings=$(stty -g </dev/tty)
+# Catch terminal interrupts in the supervisor. The foreground command gets
+# its normal signal dispositions and can handle Ctrl-C itself.
+trap ':' INT QUIT
+status=0
+"$@" || status=$?
+trap - INT QUIT
+
+# A provider can exit with the terminal in raw mode or its output redirected.
+exec </dev/tty >/dev/tty 2>&1
+if [ -n "$tty_settings" ]; then stty "$tty_settings"; fi
+if [ "$status" -eq 1 ]; then
+  case "${1##*/}" in
+    codex|codex-job) "$(dirname "$0")/codex-recover-startup.py" --record-shell-failure "$@" ;;
+  esac
+fi
+if [ "$(tmux display-message -p -t "$TMUX_PANE" '#{alternate_on}')" = 1 ]; then
+  tput rmcup
+fi
+tmux set-option -p -t "$TMUX_PANE" @codexfarm_shell_pid "$$" || exit 1
+printf '\nCommand exited with status %s.\n' "$status"
+exec /bin/bash -i

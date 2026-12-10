@@ -37,7 +37,8 @@ Usage: $(basename "$0") [session] [--board]
 
 Resumes an existing tmux session, preferring the selected farm if present.
 Order: selected farm -> selected board -> last/most-recent tmux session.
-Retries dead exact Codex resumes once when SQLite initialization was locked.
+Retries an exact Codex resume after a SQLite startup lock, in a separate pane
+when the original pane has returned to Bash.
 
 Options:
   -b, --board          Prefer the selected board session first
