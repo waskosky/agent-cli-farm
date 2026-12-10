@@ -26,6 +26,8 @@ class PaneShellTests(unittest.TestCase):
         self.env = {
             "PATH": f"{self.home}:{ROOT}/bin:{os.environ['PATH']}",
             "HOME": str(self.home),
+            # Bash can flush history after tmux acknowledges kill-server.
+            "HISTFILE": os.devnull,
             "SHELL": "/bin/bash",
             "TERM": "xterm",
             "CODEX_HOME": str(self.home / ".codex"),
@@ -72,6 +74,12 @@ class PaneShellTests(unittest.TestCase):
     def screen(self, pane):
         return self.tmux("capture-pane", "-p", "-t", pane, "-S", "-100")
 
+    def exit_pane(self, pane):
+        self.tmux("send-keys", "-t", pane, "exit", "Enter")
+        self.wait_for(
+            lambda: pane not in self.tmux("list-panes", "-a", "-F", "#{pane_id}").splitlines()
+        )
+
     def test_clean_exit_and_failure_return_to_working_shell(self):
         self.write_executable(
             "codex",
@@ -99,14 +107,10 @@ exit "$2"
                 )
                 self.tmux("send-keys", "-t", pane, "pwd > where-shell-ran", "Enter")
                 path = self.project / "where-shell-ran"
-                self.wait_for(path.exists)
+                self.wait_for(lambda path=path: path.exists() and path.stat().st_size > 0)
                 self.assertEqual(path.read_text().strip(), str(self.project))
                 path.unlink()
-                self.tmux("send-keys", "-t", pane, "exit", "Enter")
-                self.wait_for(
-                    lambda pane=pane: pane
-                    not in self.tmux("list-panes", "-a", "-F", "#{pane_id}").splitlines()
-                )
+                self.exit_pane(pane)
         self.assertEqual((self.home / "received").read_text().splitlines(), [literal, literal])
 
     def test_interrupt_returns_to_shell_and_history_is_only_used_for_save(self):
@@ -142,6 +146,12 @@ exec sleep 30
         self.assertNotIn(
             SESSION_ID, self.run_in_home("codex-save", "--inspect-pane", pane, check=False).stdout
         )
+        self.tmux("send-keys", "-t", pane, "Enter")
+        self.wait_for(
+            lambda: self.tmux("display-message", "-p", "-t", pane, "#{pane_current_command}")
+            == "bash"
+        )
+        self.exit_pane(pane)
 
     def test_protected_command_executes_once_and_closes_its_job_before_bash(self):
         for manager in ("systemctl", "systemd-run"):
@@ -170,11 +180,7 @@ exec sleep 30
                 self.assertEqual(
                     self.tmux("display-message", "-p", "-t", pane, "#{remain-on-exit}"), "off"
                 )
-                self.tmux("send-keys", "-t", pane, "exit", "Enter")
-                self.wait_for(
-                    lambda pane=pane: pane
-                    not in self.tmux("list-panes", "-a", "-F", "#{pane_id}").splitlines()
-                )
+                self.exit_pane(pane)
 
     def test_hybrid_child_closes_without_leaving_an_input_target(self):
         command = tmux_split_window_command(
