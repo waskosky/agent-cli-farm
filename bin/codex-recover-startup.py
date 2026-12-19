@@ -193,6 +193,11 @@ def recover(session: str) -> int:
                 )
                 failures += 1
                 continue
+            runtime = Path(__file__).with_name("codex-pin-runtime.py")
+            if runtime.is_file() and Path(executable).resolve().name == "codex.js":
+                executable = subprocess.check_output(
+                    [sys.executable, str(runtime), executable], text=True
+                ).rstrip("\n")
             launch = [
                 executable,
                 *options,

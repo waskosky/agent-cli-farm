@@ -370,6 +370,13 @@ if [ "$install_autoservice_only" -eq 0 ]; then
   fi
 fi
 
+# Resolve before tmux changes. A later npm upgrade must not swap the
+# code-mode host underneath an already running Codex CLI.
+runtime_helper="$(dirname "$0")/codex-pin-runtime.py"
+if [ "$install_autoservice_only" -eq 0 ] && [ "$PANE_PROVIDER" = codex ] && [ -f "$runtime_helper" ]; then
+  CMD="$(python3 "$runtime_helper" "$CMD")"
+fi
+
 # Fix tmux socket directory permissions if needed
 # tmux requires its socket directory to be owned by current user with mode 700
 fix_tmux_socket_dir() {

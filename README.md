@@ -165,6 +165,22 @@ shell invocations retain their supported command. Hooks originating from a
 Codex app server are ignored because its inherited tmux pane may belong to
 another TUI. Updating the helpers does not restart existing Codex processes.
 
+On Linux, the farm pins each supported npm Codex installation for new panes,
+restores and startup retries. An npm upgrade can replace the code-mode host
+while an older CLI is running. A subsequent tool call can then fail before the
+shell starts, for example with `failed to read code-mode host hello` and a
+frame length of `68288512`. Finish or exit the affected CLI, then resume that
+conversation once from a new farm pane. Do not open a second writer.
+
+The launcher keeps the original npm entry point and its matching native bundle in
+a private `$XDG_DATA_HOME/codexfarm/npm-runtimes` directory (by default under
+`~/.local/share`). Hard links share storage with npm when possible. A copy is
+used across filesystems or for protected files. Each installed build can retain
+several hundred MB after an upgrade. Remove old runtime directories only when
+all panes using them have exited. Keep these files read-only in practice because
+editing a hard link also edits the original installation. The farm leaves
+standalone binaries, custom wrappers and other providers unchanged.
+
 To explicitly inspect the ID recorded for the current pane, run this inside that
 pane (the command intentionally prints the otherwise hidden conversation ID):
 
